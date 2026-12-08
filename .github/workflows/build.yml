@@ -1,0 +1,54 @@
+name: Build Bamboo
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: write   # lets the workflow attach the .deb to a release
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    env:
+      THEOS: /home/runner/theos
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Theos (toolchain)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y fakeroot git curl build-essential
+          bash -c "$(curl -fsSL https://raw.githubusercontent.com/theos/theos/master/bin/install-theos)"
+
+      - name: Add the iOS 10.3 SDK
+        run: |
+          mkdir -p "$THEOS/sdks"
+          git clone --depth=1 --filter=blob:none --sparse https://github.com/theos/sdks.git /tmp/sdks
+          cd /tmp/sdks
+          git sparse-checkout set iPhoneOS10.3.sdk
+          cp -r iPhoneOS10.3.sdk "$THEOS/sdks/"
+          ls "$THEOS/sdks"
+
+      - name: Build
+        run: make package FINALPACKAGE=1
+
+      - name: Name the .deb Bamboo-<version>.deb
+        run: |
+          VERSION=$(grep '^Version:' control | awk '{print $2}')
+          mv packages/*.deb "packages/Bamboo-$VERSION.deb"
+          ls packages
+
+      - name: Upload .deb
+        uses: actions/upload-artifact@v4
+        with:
+          name: Bamboo-deb
+          path: packages/*.deb
+
+      # Runs only when you publish a release / push a tag like v1.1.0.
+      - name: Attach .deb to the GitHub release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: packages/*.deb
+          generate_release_notes: true
