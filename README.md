@@ -1,0 +1,34 @@
+# Bamboo v1.1 (Theos, armv7, iOS 8 - 10.3.3)
+
+CBZ reader. Objective-C / UIKit, no third-party dependencies (zlib only).
+
+Comics live in /var/mobile/Documents/Comics. Real folders there are series/folders in the app.
+
+## Supported files
+| Format | Notes |
+|---|---|
+| .cbz / .zip | Pages are JPEG, PNG, GIF, BMP or TIFF. No ZIP64 (over 4 GB) and no password-protected files. |
+| .pdf | Each page is rendered as an image. Password-protected PDFs are not supported. |
+| .epub | Image-based (comic) EPUBs only; pages are read in file-name order. Text books are not supported. |
+| .cbt / .tar | Uncompressed tar only. |
+| .cbr / .rar / .cb7 / .7z | Listed, but cannot be opened yet (they need a decompressor Bamboo does not include). Re-save as .cbz. If the file is really a ZIP with the wrong extension, it opens anyway. |
+
+The format is detected from the file contents, not the extension.
+
+## Library
+- Grid (covers) or list view, also inside folders. Light/dark toggle (dark gray, not black). Accent colour #1a8d2d.
+- + creates a folder and sets it to Comic (left to right) or Manga (right to left).
+- Long-press anything: comic/manga type, move to folder, rename, reset progress, delete.
+- A comic with no type of its own inherits its folder's type.
+
+## Search
+- Magnifier icon in the library bar. Searches names in the current folder and every folder below it (case-insensitive). Results can be long-pressed like normal items.
+
+## Reader
+- Tap the left/right 15% to turn pages, tap the middle for the bars, pinch to zoom.
+- Status bar (clock, wifi, battery) is hidden while reading.
+- Swipe down to go back to the library. Only a clearly vertical swipe counts, and it is off while zoomed in, so page-turn swipes and panning are unaffected.
+- The Comic/Manga button in the bar changes that comic's type.
+
+## Build
+GitHub Actions builds the .deb (see .github/workflows/build.yml).
