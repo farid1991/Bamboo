@@ -38,7 +38,7 @@ static inline uint32_t rd32(const uint8_t *p) {
 
 + (BOOL)isPageName:(NSString *)name {
 	if ([name hasSuffix:@"/"]) return NO;
-	if ([name hasPrefix:@"__MACOSX"] || [name containsString:@"/__MACOSX/"]) return NO;
+	if ([name hasPrefix:@"__MACOSX"] || [name rangeOfString:@"/__MACOSX/"].location != NSNotFound) return NO;
 	if ([name.lastPathComponent hasPrefix:@"."]) return NO;
 	static NSSet *exts;
 	static dispatch_once_t once;

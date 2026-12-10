@@ -49,7 +49,9 @@ static const CGFloat kExitVerticalBias = 2.0;
 - (void)viewDidLoad {
 	[super viewDidLoad];
 	self.view.backgroundColor = [Theme background];
-	self.automaticallyAdjustsScrollViewInsets = NO;
+	if ([self respondsToSelector:@selector(setAutomaticallyAdjustsScrollViewInsets:)]) { // iOS 7+
+		self.automaticallyAdjustsScrollViewInsets = NO;
+	}
 
 	NSDictionary *info = [ProgressStore infoForComic:_relPath];
 	_index = MAX(0, MIN([info[@"page"] integerValue], [self count] - 1));
@@ -91,6 +93,7 @@ static const CGFloat kExitVerticalBias = 2.0;
 	[_slider addTarget:self action:@selector(sliderChanged:) forControlEvents:UIControlEventValueChanged];
 	[_bottomBar addSubview:_slider];
 	_pageLabel = [[UILabel alloc] initWithFrame:CGRectMake(W - 80, 10, 70, 32)];
+	_pageLabel.backgroundColor = [UIColor clearColor]; // iOS 6 labels are white by default
 	_pageLabel.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin;
 	_pageLabel.textColor = [Theme textColor];
 	_pageLabel.textAlignment = NSTextAlignmentRight;
@@ -115,17 +118,32 @@ static const CGFloat kExitVerticalBias = 2.0;
 - (void)viewWillAppear:(BOOL)animated {
 	[super viewWillAppear:animated];
 	// Hide clock / wifi / battery while reading (app-level, since the plist turns off per-screen control).
-	[[UIApplication sharedApplication] setStatusBarHidden:YES withAnimation:UIStatusBarAnimationFade];
-	[self setNeedsStatusBarAppearanceUpdate];
+	// Not on iOS 6: its navigation bar doesn't follow the status bar reliably (gap above the bar while
+	// reading, bar stuck under the status bar afterwards), so the status bar simply stays visible there.
+	if ([self bbHidesStatusBar]) {
+		[[UIApplication sharedApplication] setStatusBarHidden:YES withAnimation:UIStatusBarAnimationFade];
+	}
+	[self bbUpdateStatusBar];
 }
 
 - (void)viewWillDisappear:(BOOL)animated {
 	[super viewWillDisappear:animated];
-	[[UIApplication sharedApplication] setStatusBarHidden:NO withAnimation:UIStatusBarAnimationFade];
+	if ([self bbHidesStatusBar]) {
+		[[UIApplication sharedApplication] setStatusBarHidden:NO withAnimation:UIStatusBarAnimationFade];
+	}
 	[self saveProgress];
 	if (self.isMovingFromParentViewController) {
 		[self.navigationController setNavigationBarHidden:NO animated:animated];
 	}
+}
+
+- (BOOL)bbHidesStatusBar {
+	return [self respondsToSelector:@selector(setNeedsStatusBarAppearanceUpdate)]; // iOS 7+
+}
+
+// iOS 7+ only.
+- (void)bbUpdateStatusBar {
+	if ([self respondsToSelector:@selector(setNeedsStatusBarAppearanceUpdate)]) [self setNeedsStatusBarAppearanceUpdate];
 }
 
 // The status bar (clock, wifi, battery) is always hidden while reading.
@@ -257,7 +275,7 @@ static const CGFloat kExitVerticalBias = 2.0;
 	_barsHidden = !_barsHidden;
 	[self.navigationController setNavigationBarHidden:_barsHidden animated:YES];
 	[UIView animateWithDuration:0.25 animations:^{ self->_bottomBar.alpha = self->_barsHidden ? 0 : 1; }];
-	[self setNeedsStatusBarAppearanceUpdate];
+	[self bbUpdateStatusBar];
 }
 
 - (void)sliderChanged:(UISlider *)s {

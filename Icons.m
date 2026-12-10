@@ -10,7 +10,10 @@
 	draw(c);
 	UIImage *img = UIGraphicsGetImageFromCurrentImageContext();
 	UIGraphicsEndImageContext();
-	return tmpl ? [img imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate] : img;
+	if (tmpl && [img respondsToSelector:@selector(imageWithRenderingMode:)]) { // iOS 7+
+		return [img imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+	}
+	return img; // iOS 6 draws bar button images from their alpha channel
 }
 
 + (UIImage *)gridIcon {

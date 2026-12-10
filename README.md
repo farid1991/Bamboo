@@ -1,4 +1,4 @@
-# Bamboo v1.1 (Theos, armv7, iOS 8 - 10.3.3)
+# Bamboo v1.2.0 (Theos, armv7, iOS 6+)
 
 CBZ reader. Objective-C / UIKit, no third-party dependencies (zlib only).
 
@@ -26,7 +26,7 @@ The format is detected from the file contents, not the extension.
 
 ## Reader
 - Tap the left/right 15% to turn pages, tap the middle for the bars, pinch to zoom.
-- Status bar (clock, wifi, battery) is hidden while reading.
+- Status bar (clock, wifi, battery) is hidden while reading on iOS 7+. On iOS 6 it stays visible.
 - Swipe down to go back to the library. Only a clearly vertical swipe counts, and it is off while zoomed in, so page-turn swipes and panning are unaffected.
 - The Comic/Manga button in the bar changes that comic's type.
 

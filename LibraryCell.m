@@ -50,10 +50,13 @@
 
 		_title = [[UILabel alloc] init];
 		_sub = [[UILabel alloc] init];
+		_title.backgroundColor = [UIColor clearColor]; // iOS 6 labels are white by default
+		_sub.backgroundColor = [UIColor clearColor];
 		_sub.font = [UIFont systemFontOfSize:12];
 		_chev = [[UILabel alloc] init];
+		_chev.backgroundColor = [UIColor clearColor];
 		_chev.text = @"›";
-		_chev.font = [UIFont systemFontOfSize:26 weight:UIFontWeightLight];
+		_chev.font = [UIFont systemFontOfSize:26];
 		_chev.textAlignment = NSTextAlignmentCenter;
 		_sep = [[UIView alloc] init];
 		for (UIView *v in @[_title, _sub, _chev, _sep]) [cv addSubview:v];
@@ -83,7 +86,7 @@
 	_title.textColor = [Theme textColor];
 	_sub.textColor = [Theme secondaryText];
 	_chev.textColor = [Theme secondaryText];
-	_title.font = [UIFont systemFontOfSize:(list ? 16 : 13) weight:UIFontWeightMedium];
+	_title.font = [UIFont boldSystemFontOfSize:(list ? 16 : 13)];
 	_title.numberOfLines = list ? 1 : 2;
 	_title.lineBreakMode = NSLineBreakByTruncatingTail;
 

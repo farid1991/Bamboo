@@ -1,9 +1,9 @@
-Package: com.example.bamboo
+Package: com.bamboo.comic
 Name: Bamboo
-Version: 1.1.0
+Version: 1.2.0
 Architecture: iphoneos-arm
 Description: A simple CBZ comic and manga reader
-Maintainer: you
-Author: you
+Maintainer: farid1991
+Author: mcmayo7365
 Section: Utilities
-Depends: firmware (>= 8.0)
+Depends: firmware (>= 6.0)

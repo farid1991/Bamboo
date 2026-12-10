@@ -6,7 +6,7 @@
 	<key>CFBundleDisplayName</key><string>Bamboo</string>
 	<key>CFBundleName</key><string>Bamboo</string>
 	<key>CFBundleExecutable</key><string>Bamboo</string>
-	<key>CFBundleIdentifier</key><string>com.example.bamboo</string>
+	<key>CFBundleIdentifier</key><string>com.bamboo.comic</string>
 	<key>CFBundleIcons</key>
 	<dict><key>CFBundlePrimaryIcon</key><dict><key>CFBundleIconFiles</key><array><string>Icon-Small.png</string><string>Icon-Small@2x.png</string><string>Icon-Small-40.png</string><string>Icon-Small-40@2x.png</string><string>Icon-60@2x.png</string><string>Icon-76.png</string><string>Icon-76@2x.png</string><string>Icon-83.5@2x.png</string></array><key>UIPrerenderedIcon</key><false/></dict></dict>
 	<key>CFBundleIcons~ipad</key>
@@ -16,7 +16,7 @@
 	<key>CFBundleVersion</key><string>5</string>
 	<key>CFBundleSupportedPlatforms</key><array><string>iPhoneOS</string></array>
 	<key>UIViewControllerBasedStatusBarAppearance</key><false/>
-	<key>MinimumOSVersion</key><string>8.0</string>
+	<key>MinimumOSVersion</key><string>6.0</string>
 	<key>LSRequiresIPhoneOS</key><true/>
 	<key>UIDeviceFamily</key><array><integer>1</integer><integer>2</integer></array>
 	<key>UIRequiredDeviceCapabilities</key><array><string>armv7</string></array>

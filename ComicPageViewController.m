@@ -16,12 +16,19 @@ static dispatch_queue_t DecodeQueue(void) {
 static UIImage *DownsampledImage(NSData *data, CGFloat maxPixel) {
 	CGImageSourceRef src = CGImageSourceCreateWithData((__bridge CFDataRef)data, NULL);
 	if (!src) return nil;
-	NSDictionary *opts = @{
+	NSMutableDictionary *opts = [@{
 		(id)kCGImageSourceCreateThumbnailFromImageAlways: @YES,
 		(id)kCGImageSourceCreateThumbnailWithTransform: @YES,
-		(id)kCGImageSourceShouldCacheImmediately: @YES,
 		(id)kCGImageSourceThumbnailMaxPixelSize: @(maxPixel)
-	};
+	} mutableCopy];
+	// kCGImageSourceShouldCacheImmediately is iOS 7+. On iOS 6 the symbol is NULL, and a nil
+	// dictionary key throws, so only add it when it exists.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wtautological-pointer-compare"
+	if (&kCGImageSourceShouldCacheImmediately != NULL) {
+		opts[(id)kCGImageSourceShouldCacheImmediately] = @YES;
+	}
+#pragma clang diagnostic pop
 	CGImageRef cg = CGImageSourceCreateThumbnailAtIndex(src, 0, (__bridge CFDictionaryRef)opts);
 	CFRelease(src);
 	if (!cg) return nil;
@@ -90,6 +97,7 @@ static UIImage *DownsampledImage(NSData *data, CGFloat maxPixel) {
 	if (!img) {
 		UILabel *l = [[UILabel alloc] initWithFrame:self.view.bounds];
 		l.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+		l.backgroundColor = [UIColor clearColor]; // iOS 6 labels are white by default
 		l.textAlignment = NSTextAlignmentCenter;
 		l.textColor = [Theme secondaryText];
 		l.text = @"Couldn't load this page";

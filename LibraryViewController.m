@@ -7,6 +7,7 @@
 #import "ProgressStore.h"
 #import "Theme.h"
 #import "Icons.h"
+#import "BBAlert.h"
 
 @interface LibraryViewController () <UICollectionViewDataSource, UICollectionViewDelegateFlowLayout, UISearchBarDelegate>
 @end
@@ -63,13 +64,16 @@
 	[_cv addGestureRecognizer:lp];
 
 	_emptyLabel = [[UILabel alloc] init];
+	_emptyLabel.backgroundColor = [UIColor clearColor]; // iOS 6 labels are white by default
 	_emptyLabel.numberOfLines = 0;
 	_emptyLabel.textAlignment = NSTextAlignmentCenter;
 	_emptyText = _rel.length
 		? @"This folder is empty.\n\nGo back, then long-press a comic and choose Move to Folder."
 		: [NSString stringWithFormat:@"No comics yet.\n\nCopy .cbz, .pdf, .epub or .cbt files to\n%@\nthen pull down to refresh,\nor tap + to make a folder.", [LibraryStore rootPath]];
 	_emptyLabel.text = _emptyText;
-	_cv.keyboardDismissMode = UIScrollViewKeyboardDismissModeOnDrag;
+	if ([_cv respondsToSelector:@selector(setKeyboardDismissMode:)]) { // iOS 7+
+		_cv.keyboardDismissMode = UIScrollViewKeyboardDismissModeOnDrag;
+	}
 
 	_addItem = [[UIBarButtonItem alloc] initWithImage:[Icons plusIcon] style:UIBarButtonItemStylePlain target:self action:@selector(newFolderTapped)];
 	_viewItem = [[UIBarButtonItem alloc] initWithImage:nil style:UIBarButtonItemStylePlain target:self action:@selector(toggleViewMode)];
@@ -85,6 +89,31 @@
 	[super viewWillAppear:animated];
 	[self applyTheme];
 	[self reload];
+}
+
+- (void)viewDidAppear:(BOOL)animated {
+	[super viewDidAppear:animated];
+	[self bbFixNavBarForIOS6];
+}
+
+// iOS 6: the reader hides the status bar, and when it comes back during the pop transition the
+// navigation bar can be left at y = 0, half under the status bar, with the content shifted up.
+// Hiding and re-showing the bar without animation makes the navigation controller lay itself out again.
+- (void)bbFixNavBarForIOS6 {
+	UINavigationController *nav = self.navigationController;
+	if (!nav || [self respondsToSelector:@selector(setNeedsStatusBarAppearanceUpdate)]) return; // iOS 7+ handles this
+	UIApplication *app = [UIApplication sharedApplication];
+	if (app.statusBarHidden || nav.navigationBarHidden) return;
+	CGSize sb = app.statusBarFrame.size;
+	CGFloat h = MIN(sb.width, sb.height);
+	if (nav.navigationBar.frame.origin.y >= h - 0.5) return;
+	[nav setNavigationBarHidden:YES animated:NO];
+	[nav setNavigationBarHidden:NO animated:NO];
+	if (nav.navigationBar.frame.origin.y < h - 0.5) { // last resort
+		CGRect f = nav.navigationBar.frame;
+		f.origin.y = h;
+		nav.navigationBar.frame = f;
+	}
 }
 
 - (void)viewDidLayoutSubviews {
@@ -112,7 +141,16 @@
 	BOOL searching = _query.length > 0;
 	_items = searching ? [LibraryStore itemsMatching:_query under:_rel] : [LibraryStore itemsInRel:_rel];
 	_emptyLabel.text = searching ? [NSString stringWithFormat:@"No results for “%@”.", _query] : _emptyText;
-	_cv.backgroundView = _items.count ? nil : _emptyLabel;
+	// iOS 6 can leave the old backgroundView in the hierarchy after it is set to nil, so also hide
+	// and detach the label explicitly.
+	BOOL empty = (_items.count == 0);
+	_emptyLabel.hidden = !empty;
+	if (empty) {
+		_cv.backgroundView = _emptyLabel;
+	} else {
+		_cv.backgroundView = nil;
+		[_emptyLabel removeFromSuperview];
+	}
 	[_cv reloadData];
 	[_refresh endRefreshing];
 }
@@ -124,7 +162,9 @@
 	_searchBar = [[UISearchBar alloc] init];
 	_searchBar.delegate = self;
 	_searchBar.placeholder = _rel.length ? @"Search this folder" : @"Search library";
-	_searchBar.searchBarStyle = UISearchBarStyleMinimal;
+	if ([_searchBar respondsToSelector:@selector(setSearchBarStyle:)]) { // iOS 7+
+		_searchBar.searchBarStyle = UISearchBarStyleMinimal;
+	}
 	_searchBar.barStyle = [Theme isDark] ? UIBarStyleBlack : UIBarStyleDefault;
 	_searchBar.tintColor = [Theme accent];
 	_searchBar.showsCancelButton = YES;
@@ -228,9 +268,7 @@
 #pragma mark - Alerts
 
 - (void)showMessage:(NSString *)title text:(NSString *)text {
-	UIAlertController *a = [UIAlertController alertControllerWithTitle:title message:text preferredStyle:UIAlertControllerStyleAlert];
-	[a addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
-	[self presentViewController:a animated:YES completion:nil];
+	[BBAlert alertWithTitle:title message:text text:nil placeholder:nil buttons:@[] cancel:@"OK" handler:nil];
 }
 
 #pragma mark - New folder
@@ -239,17 +277,29 @@
 	[self promptNewFolderThen:nil];
 }
 
-// Asks for a name and a type, creates the folder in the current location, then calls `then` with its rel path.
+// Asks for a type, then a name, creates the folder in the current location, then calls `then` with its rel path.
+// iOS 6 can't lay out a text field above three stacked alert buttons (the field covers the message),
+// so the type is picked in an action sheet first and the name is asked in a plain two-button alert.
 - (void)promptNewFolderThen:(void (^)(NSString *newRel))then {
-	UIAlertController *a = [UIAlertController alertControllerWithTitle:@"New Folder"
-		message:@"Name the series or folder, and choose how it reads." preferredStyle:UIAlertControllerStyleAlert];
-	[a addTextFieldWithConfigurationHandler:^(UITextField *tf) {
-		tf.placeholder = @"Series name";
-		tf.autocapitalizationType = UITextAutocapitalizationTypeWords;
+	[BBAlert sheetWithTitle:@"New Folder"
+					buttons:@[@"Comic (left to right)", @"Manga (right to left)"]
+				destructive:-1
+					 cancel:@"Cancel"
+				   fromView:self.view
+					   rect:[self anchorRectForCell:nil]
+					handler:^(NSInteger index, NSString *unused) {
+		[self promptNewFolderNameForType:(index == 0 ? LibraryTypeComic : LibraryTypeManga) then:then];
 	}];
-	__weak UIAlertController *wa = a;
-	void (^make)(LibraryType) = ^(LibraryType type) {
-		NSString *name = [LibraryStore validName:wa.textFields.firstObject.text];
+}
+
+- (void)promptNewFolderNameForType:(LibraryType)type then:(void (^)(NSString *newRel))then {
+	[BBAlert alertWithTitle:(type == LibraryTypeManga ? @"New Manga Folder" : @"New Comic Folder")
+					message:nil
+					   text:@"" placeholder:@"Series name"
+					buttons:@[@"Create"]
+					 cancel:@"Cancel"
+					handler:^(NSInteger index, NSString *text) {
+		NSString *name = [LibraryStore validName:text];
 		if (!name) { [self showMessage:@"Invalid name" text:@"Use a name without / or : and not starting with a dot."]; return; }
 		NSString *newRel = self->_rel.length ? [self->_rel stringByAppendingPathComponent:name] : name;
 		NSString *abs = [LibraryStore absolutePathForRel:newRel];
@@ -262,11 +312,7 @@
 		[LibraryStore setType:type forRel:newRel];
 		[self reload];
 		if (then) then(newRel);
-	};
-	[a addAction:[UIAlertAction actionWithTitle:@"Create as Comic (left to right)" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x) { make(LibraryTypeComic); }]];
-	[a addAction:[UIAlertAction actionWithTitle:@"Create as Manga (right to left)" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x) { make(LibraryTypeManga); }]];
-	[a addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
-	[self presentViewController:a animated:YES completion:nil];
+	}];
 }
 
 #pragma mark - Long-press menu
@@ -278,86 +324,70 @@
 	[self showMenuForItem:_items[ip.item] fromCell:[_cv cellForItemAtIndexPath:ip]];
 }
 
-- (void)anchorPopover:(UIAlertController *)a toCell:(UIView *)cell {
-	UIPopoverPresentationController *pp = a.popoverPresentationController;
-	if (pp) {
-		pp.sourceView = cell ?: self.view;
-		pp.sourceRect = cell ? cell.bounds : CGRectMake(CGRectGetMidX(self.view.bounds), CGRectGetMidY(self.view.bounds), 1, 1);
-	}
+- (CGRect)anchorRectForCell:(UIView *)cell {
+	return cell ? cell.bounds : CGRectMake(CGRectGetMidX(self.view.bounds), CGRectGetMidY(self.view.bounds), 1, 1);
 }
 
 - (void)showMenuForItem:(LibraryItem *)item fromCell:(UIView *)cell {
-	UIAlertController *a = [UIAlertController alertControllerWithTitle:item.displayName message:nil preferredStyle:UIAlertControllerStyleActionSheet];
 	BOOL manga = [LibraryStore effectiveIsManga:item.relPath];
+	NSMutableArray<NSString *> *titles = [NSMutableArray array];
+	NSMutableArray *actions = [NSMutableArray array];
+	void (^add)(NSString *, void (^)(void)) = ^(NSString *t, void (^blk)(void)) {
+		[titles addObject:t];
+		[actions addObject:[blk copy]];
+	};
 
-	[a addAction:[UIAlertAction actionWithTitle:[(manga ? @"" : @"✓ ") stringByAppendingString:@"Comic (left to right)"]
-		style:UIAlertActionStyleDefault handler:^(UIAlertAction *x) {
-			[LibraryStore setType:LibraryTypeComic forRel:item.relPath]; [self reload];
-		}]];
-	[a addAction:[UIAlertAction actionWithTitle:[(manga ? @"✓ " : @"") stringByAppendingString:@"Manga (right to left)"]
-		style:UIAlertActionStyleDefault handler:^(UIAlertAction *x) {
-			[LibraryStore setType:LibraryTypeManga forRel:item.relPath]; [self reload];
-		}]];
-	[a addAction:[UIAlertAction actionWithTitle:@"Move to Folder…" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x) {
-		[self showMoveMenuForItem:item fromCell:cell];
-	}]];
-	[a addAction:[UIAlertAction actionWithTitle:@"Rename…" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x) {
-		[self promptRenameItem:item];
-	}]];
+	add([(manga ? @"" : @"✓ ") stringByAppendingString:@"Comic (left to right)"], ^{
+		[LibraryStore setType:LibraryTypeComic forRel:item.relPath]; [self reload];
+	});
+	add([(manga ? @"✓ " : @"") stringByAppendingString:@"Manga (right to left)"], ^{
+		[LibraryStore setType:LibraryTypeManga forRel:item.relPath]; [self reload];
+	});
+	add(@"Move to Folder…", ^{ [self showMoveMenuForItem:item fromCell:cell]; });
+	add(@"Rename…", ^{ [self promptRenameItem:item]; });
 	if (!item.isFolder) {
-		[a addAction:[UIAlertAction actionWithTitle:@"Reset Progress" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x) {
-			[ProgressStore clearComic:item.relPath]; [self reload];
-		}]];
+		add(@"Reset Progress", ^{ [ProgressStore clearComic:item.relPath]; [self reload]; });
 	}
-	[a addAction:[UIAlertAction actionWithTitle:@"Delete…" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *x) {
-		[self confirmDeleteItem:item];
-	}]];
-	[a addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
-	[self anchorPopover:a toCell:cell];
-	[self presentViewController:a animated:YES completion:nil];
+	add(@"Delete…", ^{ [self confirmDeleteItem:item]; });
+
+	[BBAlert sheetWithTitle:item.displayName buttons:titles destructive:(NSInteger)titles.count - 1 cancel:@"Cancel"
+				   fromView:(cell ?: self.view) rect:[self anchorRectForCell:cell]
+				    handler:^(NSInteger index, NSString *text) {
+		((void (^)(void))actions[index])();
+	}];
 }
 
 - (void)confirmDeleteItem:(LibraryItem *)item {
 	NSString *msg = item.isFolder
 		? @"This permanently deletes the folder and everything inside it."
 		: @"This permanently deletes the file.";
-	UIAlertController *a = [UIAlertController alertControllerWithTitle:[NSString stringWithFormat:@"Delete “%@”?", item.displayName]
-		message:msg preferredStyle:UIAlertControllerStyleAlert];
-	[a addAction:[UIAlertAction actionWithTitle:@"Delete" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *x) {
+	[BBAlert alertWithTitle:[NSString stringWithFormat:@"Delete “%@”?", item.displayName]
+					message:msg text:nil placeholder:nil buttons:@[@"Delete"] cancel:@"Cancel"
+					handler:^(NSInteger index, NSString *text) {
 		NSError *err = nil;
 		if (![LibraryStore deleteItemAtRel:item.relPath error:&err]) {
 			[self showMessage:@"Couldn't delete" text:err.localizedDescription ?: @"Unknown error."];
 		}
 		[self reload];
-	}]];
-	[a addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
-	[self presentViewController:a animated:YES completion:nil];
+	}];
 }
 
 - (void)promptRenameItem:(LibraryItem *)item {
-	UIAlertController *a = [UIAlertController alertControllerWithTitle:@"Rename" message:nil preferredStyle:UIAlertControllerStyleAlert];
-	[a addTextFieldWithConfigurationHandler:^(UITextField *tf) {
-		tf.text = item.displayName;
-		tf.autocapitalizationType = UITextAutocapitalizationTypeWords;
-	}];
-	__weak UIAlertController *wa = a;
-	[a addAction:[UIAlertAction actionWithTitle:@"Rename" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x) {
-		NSString *name = [LibraryStore validName:wa.textFields.firstObject.text];
+	[BBAlert alertWithTitle:@"Rename" message:nil text:item.displayName placeholder:nil
+					buttons:@[@"Rename"] cancel:@"Cancel"
+					handler:^(NSInteger index, NSString *text) {
+		NSString *name = [LibraryStore validName:text];
 		if (!name) { [self showMessage:@"Invalid name" text:@"Use a name without / or : and not starting with a dot."]; return; }
 		NSString *ext = item.isFolder ? @"" : item.fileName.pathExtension;
 		NSString *newFile = ext.length ? [name stringByAppendingPathExtension:ext] : name;
 		NSString *parent = [item.relPath stringByDeletingLastPathComponent];
 		[self performMoveFromRel:item.relPath toRel:[parent stringByAppendingPathComponent:newFile]];
-	}]];
-	[a addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
-	[self presentViewController:a animated:YES completion:nil];
+	}];
 }
 
 #pragma mark - Moving
 
 - (void)showMoveMenuForItem:(LibraryItem *)item fromCell:(UIView *)cell {
-	UIAlertController *a = [UIAlertController alertControllerWithTitle:@"Move to…" message:nil preferredStyle:UIAlertControllerStyleActionSheet];
-
 	NSMutableArray<NSString *> *dests = [NSMutableArray array];
 	if (_rel.length) [dests addObject:@""];
 	NSString *own = [item.relPath stringByAppendingString:@"/"];
@@ -366,23 +396,28 @@
 		if (item.isFolder && ([f isEqualToString:item.relPath] || [f hasPrefix:own])) continue; // not into itself
 		[dests addObject:f];
 	}
-	NSUInteger shown = 0;
+	NSMutableArray<NSString *> *shownDests = [NSMutableArray array];
+	NSMutableArray<NSString *> *titles = [NSMutableArray array];
 	for (NSString *d in dests) {
-		if (shown++ >= 14) break;
-		NSString *title = d.length ? [d stringByReplacingOccurrencesOfString:@"/" withString:@" › "] : @"Library (top level)";
-		[a addAction:[UIAlertAction actionWithTitle:title style:UIAlertActionStyleDefault handler:^(UIAlertAction *x) {
+		if (shownDests.count >= 14) break;
+		[shownDests addObject:d];
+		[titles addObject:d.length ? [d stringByReplacingOccurrencesOfString:@"/" withString:@" › "] : @"Library (top level)"];
+	}
+	[titles addObject:@"New Folder…"];
+
+	[BBAlert sheetWithTitle:@"Move to…" buttons:titles destructive:-1 cancel:@"Cancel"
+				   fromView:(cell ?: self.view) rect:[self anchorRectForCell:cell]
+				    handler:^(NSInteger index, NSString *text) {
+		if (index < (NSInteger)shownDests.count) {
+			NSString *d = shownDests[index];
 			NSString *newRel = d.length ? [d stringByAppendingPathComponent:item.fileName] : item.fileName;
 			[self performMoveFromRel:item.relPath toRel:newRel];
-		}]];
-	}
-	[a addAction:[UIAlertAction actionWithTitle:@"New Folder…" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x) {
-		[self promptNewFolderThen:^(NSString *newRel) {
-			[self performMoveFromRel:item.relPath toRel:[newRel stringByAppendingPathComponent:item.fileName]];
-		}];
-	}]];
-	[a addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
-	[self anchorPopover:a toCell:cell];
-	[self presentViewController:a animated:YES completion:nil];
+		} else {
+			[self promptNewFolderThen:^(NSString *newRel) {
+				[self performMoveFromRel:item.relPath toRel:[newRel stringByAppendingPathComponent:item.fileName]];
+			}];
+		}
+	}];
 }
 
 - (void)performMoveFromRel:(NSString *)oldRel toRel:(NSString *)newRel {
