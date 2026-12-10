@@ -8,9 +8,7 @@ include $(THEOS)/makefiles/common.mk
 
 APPLICATION_NAME = Bamboo
 
-Bamboo_FILES = main.m AppDelegate.m CBZArchive.m ProgressStore.m BBAlert.m \
-	Theme.m Icons.m LibraryItem.m LibraryStore.m CoverLoader.m LibraryCell.m \
-	LibraryViewController.m ReaderViewController.m ComicPageViewController.m
+Bamboo_FILES = $(wildcard Sources/*.m)
 Bamboo_FRAMEWORKS = UIKit Foundation CoreGraphics QuartzCore ImageIO
 Bamboo_LIBRARIES = z
 # The SDK's armv7 stubs lack a few symbols (objc_msgSend_stret, SjLj unwind helpers)
