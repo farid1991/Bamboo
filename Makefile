@@ -14,7 +14,8 @@ Bamboo_LIBRARIES = z
 # The SDK's armv7 stubs lack a few symbols (objc_msgSend_stret, SjLj unwind helpers)
 # that iOS provides at runtime, so resolve them when the app launches.
 Bamboo_LDFLAGS = -Wl,-undefined,dynamic_lookup
-# -Wpartial-availability flags every API newer than the deployment target (iOS 6), unguarded.
+# Newer-than-iOS-6 APIs are guarded at runtime with respondsToSelector:, which clang cannot see,
+# so keep its availability warnings from being fatal (Theos builds with -Werror).
 Bamboo_CFLAGS = -fobjc-arc -Wno-error=unguarded-availability -Wno-unguarded-availability
 
 include $(THEOS_MAKE_PATH)/application.mk

@@ -2,6 +2,8 @@
 
 CBZ reader. Objective-C / UIKit, no third-party dependencies (zlib only).
 
+This is a fork of [mcmayo7365/Bamboo](https://github.com/mcmayo7365/Bamboo) that adds iOS 6 support (iOS 6.0 and up, armv7). Thanks to mcmayo7365 for the original app.
+
 Comics live in /var/mobile/Documents/Comics. Real folders there are series/folders in the app.
 
 ## Supported files
@@ -29,6 +31,12 @@ The format is detected from the file contents, not the extension.
 - Status bar (clock, wifi, battery) is hidden while reading on iOS 7+. On iOS 6 it stays visible.
 - Swipe down to go back to the library. Only a clearly vertical swipe counts, and it is off while zoomed in, so page-turn swipes and panning are unaffected.
 - The Comic/Manga button in the bar changes that comic's type.
+
+## iOS 6 notes
+- Tested on an iPhone 5 running iOS 6.1.2. Other devices and iOS versions are expected to work but are not verified.
+- Dialogs use UIAlertView / UIActionSheet (UIAlertController needs iOS 8). Creating a folder asks for the type first, then the name.
+- Light mode uses the classic iOS 6 colours. The accent colour is the navigation bar colour, because iOS 6 tints the whole bar.
+- Devices with 256 MB of RAM (iPhone 3GS, iPod touch 4th gen) may struggle with large PDFs or very large images.
 
 ## Build
 GitHub Actions builds the .deb (see .github/workflows/build.yml).
