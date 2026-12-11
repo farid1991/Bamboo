@@ -3,11 +3,13 @@
 #import <CoreGraphics/CoreGraphics.h>
 #import <ImageIO/ImageIO.h>
 #import "TarIndex.h"
+#import <CommonCrypto/CommonDigest.h>
+#import "unarr.h" // ThirdParty/unarr (RAR reading)
 
 // PDF pages are rendered so the longest side is about this many pixels.
 static const CGFloat kPDFLongEdge = 2200.0;
 
-typedef NS_ENUM(NSInteger, ArchiveKind) { ArchiveKindNone, ArchiveKindZip, ArchiveKindTar, ArchiveKindPDF };
+typedef NS_ENUM(NSInteger, ArchiveKind) { ArchiveKindNone, ArchiveKindZip, ArchiveKindTar, ArchiveKindPDF, ArchiveKindUnarr };
 
 static inline uint16_t rd16(const uint8_t *p) { return (uint16_t)(p[0] | (p[1] << 8)); }
 static inline uint32_t rd32(const uint8_t *p) {
@@ -21,19 +23,30 @@ static inline uint32_t rd32(const uint8_t *p) {
 	CGPDFDocumentRef _pdf;
 	NSUInteger _pdfPages;
 	NSString *_failureReason;
+	// RAR: unarr reads straight from the memory-mapped file (_data). It is not thread safe, and
+	// pages are decoded on background threads, so every use of _ar goes through _arLock. Used for RAR and 7z.
+	ar_stream *_arStream;
+	ar_archive *_ar;
+	NSLock *_arLock;
+	// 7z: pages are unpacked once, in order, into a cache folder (see -cachedPageAtIndex:).
+	NSString *_sourcePath;
+	NSString *_cacheDir;
+	NSLock *_extractLock;
 }
 
 + (BOOL)isLibraryFileName:(NSString *)name {
 	static NSSet *exts;
 	static dispatch_once_t once;
 	dispatch_once(&once, ^{
-		exts = [NSSet setWithObjects:@"cbz", @"zip", @"epub", @"cbt", @"tar", @"pdf", @"cbr", @"rar", @"cb7", @"7z", nil];
+		exts = [NSSet setWithObjects:@"cbz", @"zip", @"epub", @"cbt", @"tar", @"pdf", @"cbr", @"rar", @"cb7", @"7z", @"tgz", @"gz", nil];
 	});
 	return [exts containsObject:name.pathExtension.lowercaseString];
 }
 
 - (void)dealloc {
 	if (_pdf) CGPDFDocumentRelease(_pdf);
+	if (_ar) ar_close_archive(_ar);
+	if (_arStream) ar_close(_arStream);
 }
 
 + (BOOL)isPageName:(NSString *)name {
@@ -52,6 +65,7 @@ static inline uint32_t rd32(const uint8_t *p) {
 	self = [super init];
 	if (self) {
 		_entries = @[];
+		_sourcePath = path;
 		_data = [NSData dataWithContentsOfFile:path options:NSDataReadingMappedIfSafe error:NULL];
 		if (!_data) {
 			_failureReason = @"The file could not be read.";
@@ -84,22 +98,26 @@ static inline uint32_t rd32(const uint8_t *p) {
 			_kind = ArchiveKindPDF; [self setupPDFAtPath:path]; return;
 		}
 	}
-	if (memcmp(b, "Rar!", 4) == 0) {
-		_failureReason = @"This is a RAR archive (.cbr). Bamboo can't open those yet. Re-save it as .cbz (a ZIP of the pages) with Calibre, ComicRack or a similar tool.";
-		return;
+	static const uint8_t kRarMagic[6] = { 'R', 'a', 'r', '!', 0x1A, 0x07 };
+	if (memcmp(b, kRarMagic, sizeof(kRarMagic)) == 0) {
+		if (n > 6 && b[6] == 0x01) { // 0x00 = RAR 1.5-4, 0x01 = RAR5
+			_failureReason = @"This is a RAR5 archive, and Bamboo can't open RAR5. Convert it to RAR4, or to another supported format such as CBZ.";
+			return;
+		}
+		_kind = ArchiveKindUnarr; [self parseUnarrSevenZip:NO]; return;
 	}
-	if (memcmp(b, "7z\xBC\xAF\x27\x1C", 6) == 0) {
-		_failureReason = @"This is a 7-Zip archive (.cb7). Bamboo can't open those yet. Re-save it as .cbz (a ZIP of the pages) with Calibre, ComicRack or a similar tool.";
-		return;
+	static const uint8_t k7zMagic[6] = { '7', 'z', 0xBC, 0xAF, 0x27, 0x1C };
+	if (memcmp(b, k7zMagic, sizeof(k7zMagic)) == 0) {
+		_kind = ArchiveKindUnarr; [self parseUnarrSevenZip:YES]; return;
 	}
-	if (b[0] == 0x1f && b[1] == 0x8b) {
-		_failureReason = @"This is a compressed (gzip) archive. Bamboo can only open uncompressed tar files. Re-save it as .cbz.";
+	if (b[0] == 0x1f && b[1] == 0x8b) { // gzip: only a gzip-compressed tar (.tar.gz, .tgz, .cbt) is usable
+		[self parseGzipTar];
 		return;
 	}
 	if (n >= 512 && tar_header_valid(b)) {
 		_kind = ArchiveKindTar; [self parseTar]; return;
 	}
-	_failureReason = @"Unrecognised file format. Bamboo opens CBZ, ZIP, EPUB, CBT/TAR and PDF.";
+	_failureReason = @"Unrecognised file format. Bamboo opens CBZ, ZIP, EPUB, CBT/TAR (also gzip-compressed), RAR, 7z and PDF.";
 }
 
 #pragma mark - TAR
@@ -119,6 +137,276 @@ static void TarCollect(void *ctx, const char *cname, uint64_t off, uint64_t size
 		return [x[@"name"] localizedStandardCompare:y[@"name"]];
 	}];
 	_entries = tmp;
+}
+
+#pragma mark - RAR
+
+- (void)parseUnarrSevenZip:(BOOL)sevenZip {
+	NSString *what = sevenZip ? @"7-Zip" : @"RAR";
+	_arStream = ar_open_memory(_data.bytes, _data.length);
+	if (!_arStream) {
+		_failureReason = [NSString stringWithFormat:@"The %@ archive could not be opened.", what];
+		return;
+	}
+	_ar = sevenZip ? ar_open_7z_archive(_arStream) : ar_open_rar_archive(_arStream);
+	if (!_ar) {
+		_failureReason = [NSString stringWithFormat:@"This %@ archive could not be read. It may be damaged, encrypted, or use a format Bamboo doesn't support.", what];
+		return;
+	}
+	NSMutableArray *tmp = [NSMutableArray array];
+	unsigned long long total = 0;
+	while (ar_parse_entry(_ar)) {
+		total += (unsigned long long)ar_entry_get_size(_ar);
+		const char *cname = ar_entry_get_name(_ar);
+		if (!cname) continue;
+		NSString *name = [NSString stringWithUTF8String:cname];
+		if (!name) name = [[NSString alloc] initWithBytes:cname length:strlen(cname) encoding:NSISOLatin1StringEncoding];
+		if (!name || ![CBZArchive isPageName:name]) continue;
+		[tmp addObject:@{ @"name": name,
+						  @"off": @((long long)ar_entry_get_offset(_ar)),
+						  @"uncomp": @((unsigned long long)ar_entry_get_size(_ar)) }];
+	}
+	// A solid 7z archive is typically unpacked into one memory buffer, so refuse archives that would
+	// not fit comfortably. (unarr can't tell us whether an archive is solid, so this is a rough limit.)
+	if (sevenZip) {
+		unsigned long long limit = [NSProcessInfo processInfo].physicalMemory / 3;
+		if (total > limit) {
+			_failureReason = [NSString stringWithFormat:@"This 7-Zip archive unpacks to about %llu MB, which is too much for this device. Convert it to CBZ.", total / (1024ULL * 1024ULL)];
+			return;
+		}
+	}
+	[tmp sortUsingComparator:^NSComparisonResult(NSDictionary *x, NSDictionary *y) {
+		return [x[@"name"] localizedStandardCompare:y[@"name"]];
+	}];
+	_entries = tmp;
+	_arLock = [[NSLock alloc] init];
+	if (sevenZip) {
+		_extractLock = [[NSLock alloc] init];
+		_cacheDir = [self sevenZipCacheDirectory];
+	}
+}
+
+- (NSData *)unarrDataForEntry:(NSDictionary *)e {
+	NSUInteger size = [e[@"uncomp"] unsignedIntegerValue];
+	if (size == 0 || size > 128u * 1024u * 1024u) return nil; // pages are images; refuse absurd sizes
+	NSMutableData *out = [NSMutableData dataWithLength:size];
+	if (!out) return nil;
+	[_arLock lock];
+	// Solid archives (RAR or 7z) have to be decoded from the start, so a page late in a big solid
+	// archive can take a while.
+	BOOL ok = ar_parse_entry_at(_ar, [e[@"off"] longLongValue])
+		&& ar_entry_get_size(_ar) == size
+		&& ar_entry_uncompress(_ar, out.mutableBytes, size);
+	[_arLock unlock];
+	return ok ? out : nil;
+}
+
+#pragma mark - gzip tar
+
+// gzip can't be seeked, so a compressed tar is unpacked once into the cache folder and the plain tar
+// is then memory-mapped and read like any other .cbt. The two most recently used ones are kept.
+static const unsigned long long kMaxGunzipBytes = 2ULL * 1024 * 1024 * 1024;
+
+- (NSString *)gzipCacheFolder {
+	NSArray *dirs = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES);
+	NSString *base = dirs.count ? dirs[0] : NSTemporaryDirectory();
+	return [base stringByAppendingPathComponent:@"BambooTgz"];
+}
+
+// Named after the file's path, size and modification date, so a changed file gets a new unpacked copy.
+- (NSString *)gzipCacheKey {
+	NSDictionary *attrs = [[NSFileManager defaultManager] attributesOfItemAtPath:_sourcePath error:NULL];
+	NSString *seed = [NSString stringWithFormat:@"%@|%llu|%.0f", _sourcePath, (unsigned long long)_data.length,
+					  [[attrs fileModificationDate] timeIntervalSince1970]];
+	const char *c = seed.UTF8String;
+	unsigned char md[CC_MD5_DIGEST_LENGTH];
+	CC_MD5(c, (CC_LONG)strlen(c), md);
+	NSMutableString *key = [NSMutableString stringWithCapacity:2 * CC_MD5_DIGEST_LENGTH];
+	for (int i = 0; i < CC_MD5_DIGEST_LENGTH; i++) [key appendFormat:@"%02x", md[i]];
+	return key;
+}
+
+- (void)parseGzipTar {
+	NSFileManager *fm = [NSFileManager defaultManager];
+	NSString *tarPath = [[self gzipCacheFolder] stringByAppendingPathComponent:[[self gzipCacheKey] stringByAppendingString:@".tar"]];
+	if ([fm fileExistsAtPath:tarPath]) {
+		[fm setAttributes:@{ NSFileModificationDate: [NSDate date] } ofItemAtPath:tarPath error:NULL]; // mark as recently used
+	} else {
+		if (![self gunzipFile:_sourcePath toPath:tarPath]) {
+			_failureReason = @"This compressed archive could not be unpacked. It may be damaged, or the device may be out of space.";
+			return;
+		}
+		[self pruneGzipCacheKeeping:tarPath];
+	}
+	NSData *tar = [NSData dataWithContentsOfFile:tarPath options:NSDataReadingMappedIfSafe error:NULL];
+	if (tar.length < 512 || !tar_header_valid(tar.bytes)) {
+		_failureReason = @"This gzip file doesn't contain a tar archive. Bamboo can only open gzip-compressed tar files (.tar.gz, .tgz).";
+		[fm removeItemAtPath:tarPath error:NULL];
+		return;
+	}
+	_data = tar; // from here on it is an ordinary tar
+	_kind = ArchiveKindTar;
+	[self parseTar];
+}
+
+- (BOOL)gunzipFile:(NSString *)src toPath:(NSString *)dest {
+	NSFileManager *fm = [NSFileManager defaultManager];
+	if (![fm createDirectoryAtPath:[dest stringByDeletingLastPathComponent] withIntermediateDirectories:YES attributes:nil error:NULL]) return NO;
+	// Unique temp name: the library's cover loader and the reader may unpack the same file at once.
+	NSString *tmp = [NSString stringWithFormat:@"%@.%p.tmp", dest, self];
+	gzFile gz = gzopen(src.fileSystemRepresentation, "rb");
+	if (!gz) return NO;
+	FILE *out = fopen(tmp.fileSystemRepresentation, "wb");
+	if (!out) { gzclose(gz); return NO; }
+	const unsigned kChunk = 256 * 1024;
+	void *buf = malloc(kChunk);
+	BOOL ok = (buf != NULL);
+	unsigned long long total = 0;
+	while (ok) {
+		int n = gzread(gz, buf, kChunk);
+		if (n < 0) { ok = NO; break; }
+		if (n == 0) break;
+		total += (unsigned long long)n;
+		if (total > kMaxGunzipBytes || fwrite(buf, 1, (size_t)n, out) != (size_t)n) ok = NO;
+	}
+	free(buf);
+	if (ok) { // a truncated file ends early with an error code instead of a negative return
+		int code = Z_OK;
+		gzerror(gz, &code);
+		if (code != Z_OK && code != Z_STREAM_END) ok = NO;
+	}
+	gzclose(gz);
+	if (fclose(out) != 0) ok = NO;
+	if (ok) ok = (rename(tmp.fileSystemRepresentation, dest.fileSystemRepresentation) == 0);
+	if (!ok) [fm removeItemAtPath:tmp error:NULL];
+	return ok;
+}
+
+- (void)pruneGzipCacheKeeping:(NSString *)keep {
+	NSFileManager *fm = [NSFileManager defaultManager];
+	NSString *folder = [keep stringByDeletingLastPathComponent];
+	NSMutableArray *tars = [NSMutableArray array];
+	NSDate *now = [NSDate date];
+	for (NSString *name in [fm contentsOfDirectoryAtPath:folder error:NULL]) {
+		NSString *full = [folder stringByAppendingPathComponent:name];
+		NSDate *d = [[fm attributesOfItemAtPath:full error:NULL] fileModificationDate] ?: [NSDate distantPast];
+		if ([name hasSuffix:@".tmp"]) { // left over from an interrupted unpack
+			if ([now timeIntervalSinceDate:d] > 3600) [fm removeItemAtPath:full error:NULL];
+			continue;
+		}
+		[tars addObject:@{ @"path": full, @"date": d }];
+	}
+	[tars sortUsingComparator:^NSComparisonResult(NSDictionary *x, NSDictionary *y) {
+		return [y[@"date"] compare:x[@"date"]]; // newest first
+	}];
+	for (NSUInteger i = 2; i < tars.count; i++) {
+		if (![tars[i][@"path"] isEqualToString:keep]) [fm removeItemAtPath:tars[i][@"path"] error:NULL];
+	}
+}
+
+#pragma mark - 7z page cache
+
+// A folder named after the file's path, size and modification date, so a changed file gets a new one.
+- (NSString *)sevenZipCacheDirectory {
+	if (!_sourcePath) return nil;
+	NSDictionary *attrs = [[NSFileManager defaultManager] attributesOfItemAtPath:_sourcePath error:NULL];
+	NSString *seed = [NSString stringWithFormat:@"%@|%llu|%.0f", _sourcePath, (unsigned long long)_data.length,
+					  [[attrs fileModificationDate] timeIntervalSince1970]];
+	const char *c = seed.UTF8String;
+	unsigned char md[CC_MD5_DIGEST_LENGTH];
+	CC_MD5(c, (CC_LONG)strlen(c), md);
+	NSMutableString *key = [NSMutableString stringWithCapacity:2 * CC_MD5_DIGEST_LENGTH];
+	for (int i = 0; i < CC_MD5_DIGEST_LENGTH; i++) [key appendFormat:@"%02x", md[i]];
+	NSArray *dirs = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES);
+	NSString *base = dirs.count ? dirs[0] : NSTemporaryDirectory();
+	return [[base stringByAppendingPathComponent:@"Bamboo7z"] stringByAppendingPathComponent:key];
+}
+
+- (NSString *)cachedFilePathForIndex:(NSUInteger)index {
+	return [_cacheDir stringByAppendingPathComponent:[NSString stringWithFormat:@"p%05lu", (unsigned long)index]];
+}
+
+- (NSData *)cachedPageAtIndex:(NSUInteger)index {
+	return [NSData dataWithContentsOfFile:[self cachedFilePathForIndex:index] options:NSDataReadingMappedIfSafe error:NULL];
+}
+
+- (BOOL)cacheIsComplete {
+	BOOL isDir = NO;
+	return [[NSFileManager defaultManager] fileExistsAtPath:_cacheDir isDirectory:&isDir] && isDir;
+}
+
+// Unpacks every page into <cache>.tmp, then renames it to <cache>, so a half-finished unpack is never used.
+- (BOOL)unpackAllToCache {
+	[_extractLock lock];
+	BOOL ok = [self cacheIsComplete] || [self unpackAllToCacheLocked];
+	[_extractLock unlock];
+	return ok;
+}
+
+- (BOOL)unpackAllToCacheLocked {
+	NSFileManager *fm = [NSFileManager defaultManager];
+	NSString *tmpDir = [_cacheDir stringByAppendingString:@".tmp"];
+	[fm removeItemAtPath:tmpDir error:NULL];
+	if (![fm createDirectoryAtPath:tmpDir withIntermediateDirectories:YES attributes:nil error:NULL]) return NO;
+#ifdef DEBUG
+	CFAbsoluteTime t0 = CFAbsoluteTimeGetCurrent();
+#endif
+	// archive entry offset -> page index
+	NSMutableDictionary *byOffset = [NSMutableDictionary dictionaryWithCapacity:_entries.count];
+	for (NSUInteger i = 0; i < _entries.count; i++) byOffset[_entries[i][@"off"]] = @(i);
+
+	NSUInteger written = 0;
+	BOOL ok = YES;
+	[_arLock lock];
+	BOOL more = ar_parse_entry_at(_ar, 0); // offset 0 restarts at the first entry
+	while (more) {
+		NSNumber *idx = byOffset[@((long long)ar_entry_get_offset(_ar))];
+		if (idx) {
+			@autoreleasepool {
+				size_t size = ar_entry_get_size(_ar);
+				NSMutableData *buf = (size > 0 && size <= 128u * 1024u * 1024u) ? [NSMutableData dataWithLength:size] : nil;
+				NSString *dest = [tmpDir stringByAppendingPathComponent:[NSString stringWithFormat:@"p%05lu", (unsigned long)idx.unsignedIntegerValue]];
+				if (!buf || !ar_entry_uncompress(_ar, buf.mutableBytes, size) || ![buf writeToFile:dest atomically:NO]) ok = NO;
+				else written++;
+			}
+			if (!ok) break;
+		}
+		more = ar_parse_entry(_ar);
+	}
+	[_arLock unlock];
+
+	if (!ok || written != _entries.count) {
+		[fm removeItemAtPath:tmpDir error:NULL];
+		return NO;
+	}
+	if (![fm moveItemAtPath:tmpDir toPath:_cacheDir error:NULL]) { // another instance finished first
+		[fm removeItemAtPath:tmpDir error:NULL];
+		return [self cacheIsComplete];
+	}
+#ifdef DEBUG
+	NSLog(@"[Bamboo] 7z unpacked %lu pages to cache in %.2fs", (unsigned long)written, CFAbsoluteTimeGetCurrent() - t0);
+#endif
+	[self pruneSevenZipCache];
+	return YES;
+}
+
+// Keeps the two most recently used unpacked archives; older ones are deleted.
+- (void)pruneSevenZipCache {
+	NSFileManager *fm = [NSFileManager defaultManager];
+	NSString *parent = [_cacheDir stringByDeletingLastPathComponent];
+	NSMutableArray *dirs = [NSMutableArray array];
+	for (NSString *name in [fm contentsOfDirectoryAtPath:parent error:NULL]) {
+		if ([name hasSuffix:@".tmp"]) continue;
+		NSString *full = [parent stringByAppendingPathComponent:name];
+		NSDate *d = [[fm attributesOfItemAtPath:full error:NULL] fileModificationDate] ?: [NSDate distantPast];
+		[dirs addObject:@{ @"path": full, @"date": d }];
+	}
+	[dirs sortUsingComparator:^NSComparisonResult(NSDictionary *x, NSDictionary *y) {
+		return [y[@"date"] compare:x[@"date"]]; // newest first
+	}];
+	for (NSUInteger i = 2; i < dirs.count; i++) {
+		if (![dirs[i][@"path"] isEqualToString:_cacheDir]) [fm removeItemAtPath:dirs[i][@"path"] error:NULL];
+	}
 }
 
 #pragma mark - PDF
@@ -220,6 +508,20 @@ static void TarCollect(void *ctx, const char *cname, uint64_t off, uint64_t size
 	if (_kind == ArchiveKindPDF) return [self renderPDFPageAtIndex:index];
 	if (index >= _entries.count) return nil;
 	NSDictionary *e = _entries[index];
+	if (_kind == ArchiveKindUnarr) {
+		if (_cacheDir) {
+			// 7z is solid, so asking for page N decodes everything before it every time. Unpack all
+			// pages once, in order (cheap), and serve them from disk. Page 1 (covers) stays a direct
+			// decode, so scanning the library never unpacks whole archives.
+			NSData *cached = [self cachedPageAtIndex:index];
+			if (cached) return cached;
+			if (index > 0 && [self unpackAllToCache]) {
+				cached = [self cachedPageAtIndex:index];
+				if (cached) return cached;
+			}
+		}
+		return [self unarrDataForEntry:e];
+	}
 	if (_kind == ArchiveKindTar) {
 		NSUInteger off = [e[@"off"] unsignedIntegerValue], len = [e[@"uncomp"] unsignedIntegerValue];
 		if (off > _data.length || len > _data.length - off) return nil;

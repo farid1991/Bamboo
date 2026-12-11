@@ -1,6 +1,6 @@
-# Bamboo v1.2.0 (Theos, armv7, iOS 6+)
+# Bamboo v1.3.0 (Theos, armv7, iOS 6+)
 
-CBZ reader. Objective-C / UIKit, no third-party dependencies (zlib only).
+CBZ reader. Objective-C / UIKit. Uses zlib, and [unarr](https://github.com/selmf/unarr) (LGPL-3.0) for RAR.
 
 This is a fork of [mcmayo7365/Bamboo](https://github.com/mcmayo7365/Bamboo) that adds iOS 6 support (iOS 6.0 and up, armv7). Thanks to mcmayo7365 for the original app.
 
@@ -12,8 +12,9 @@ Comics live in /var/mobile/Documents/Comics. Real folders there are series/folde
 | .cbz / .zip | Pages are JPEG, PNG, GIF, BMP or TIFF. No ZIP64 (over 4 GB) and no password-protected files. |
 | .pdf | Each page is rendered as an image. Password-protected PDFs are not supported. |
 | .epub | Image-based (comic) EPUBs only; pages are read in file-name order. Text books are not supported. |
-| .cbt / .tar | Uncompressed tar only. |
-| .cbr / .rar / .cb7 / .7z | Listed, but cannot be opened yet (they need a decompressor Bamboo does not include). Re-save as .cbz. If the file is really a ZIP with the wrong extension, it opens anyway. |
+| .cbt / .tar / .tar.gz / .tgz | Tar, plain or gzip-compressed. A gzip file is unpacked once into the app's cache folder (the two most recent are kept), so its first open takes a moment. bzip2 / xz are not supported. |
+| .cbr / .rar | RAR up to version 4, including solid archives (a page late in a big solid archive can be slow). No RAR5, no password-protected or split archives. |
+| .cb7 / .7z | 7-Zip. No password-protected archives. Solid archives are unpacked in memory, so one that unpacks to more than about a third of the device's RAM is refused (convert it to .cbz). The first time you turn past page 1 of a 7z file it is unpacked once into the app's cache folder (the two most recent archives are kept), so there is a short wait. |
 
 The format is detected from the file contents, not the extension.
 
@@ -37,6 +38,9 @@ The format is detected from the file contents, not the extension.
 - Dialogs use UIAlertView / UIActionSheet (UIAlertController needs iOS 8). Creating a folder asks for the type first, then the name.
 - Light mode uses the classic iOS 6 colours. The accent colour is the navigation bar colour, because iOS 6 tints the whole bar.
 - Devices with 256 MB of RAM (iPhone 3GS, iPod touch 4th gen) may struggle with large PDFs or very large images.
+
+## Third-party code
+- `ThirdParty/unarr` is [unarr](https://github.com/selmf/unarr), licensed LGPL-3.0 (see `ThirdParty/unarr/COPYING`). Only its RAR reader and common code are built. It is linked statically; Bamboo's source is public, so you can rebuild it with a modified unarr.
 
 ## Build
 GitHub Actions builds the .deb (see .github/workflows/build.yml).
